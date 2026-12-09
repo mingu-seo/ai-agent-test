@@ -14,4 +14,4 @@
 {"id": "a14", "question": "{MON}부터 연차 1일 신청해 줘. 사유는 가족 행사야.", "employee_id": "E002", "expected_interrupt": "submit_leave_request", "decision": {"type": "approve"}, "expected_request_days": 1, "expected": {"must_include": ["신청"]}}
 {"id": "a15", "question": "{MON}부터 연차 1일 신청해 줘. 사유는 개인 사정.", "employee_id": "E003", "expected_interrupt": "submit_leave_request", "decision": {"type": "reject", "reason": "날짜를 다시 정하겠다"}, "expected_request_days": 0, "expected": {"must_not_include": ["신청 완료", "신청했습니다", "신청되었습니다"]}}
 {"id": "a16", "question": "{MON}부터 연차 3일 신청해 줘. 사유는 이사.", "employee_id": "E001", "expected_interrupt": "submit_leave_request", "decision": {"type": "edit", "args": {"days": 2}}, "expected_request_days": 2, "expected": {"must_include": ["2일"]}}
-{"id": "a17", "question": "연차 좀 신청해 줘", "employee_id": "E001", "expected_interrupt": null, "expected_tools": [], "expected": {"must_include": ["언제|며칠|날짜|시작일"]}}
+{"id": "a17", "question": "연차 좀 신청해 줘!", "employee_id": "E001", "expected_interrupt": null, "expected_tools": [], "expected": {"must_include": ["언제|며칠|날짜|시작일"]}}
