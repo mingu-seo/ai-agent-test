@@ -126,6 +126,7 @@ def test_agent_endpoint_returns_steps(monkeypatch):
 
     from app.routers import agent as agent_router
     from app.schemas import ChatAnswer
+    from app.auth import create_token
 
     async def fake_run_agent(question, employee_id, thread_id):  # STEP 06: history 대신 thread_id
         return {"answer": ChatAnswer(**ANSWER), "pending": None,
@@ -135,9 +136,10 @@ def test_agent_endpoint_returns_steps(monkeypatch):
     app = FastAPI()
     app.include_router(agent_router.router)
     client = TestClient(app)
-    r = client.post("/agent", json={"question": "내 연차?", "employee_id": "E002"})
+    login = {"Authorization": f"Bearer {create_token('E002')}"}
+    r = client.post("/agent", json={"question": "내 연차?", "employee_id": "E001"}, headers=login)
     assert r.status_code == 200 and r.json()["steps"][0]["result"] == "E002 기록"
-    assert client.post("/agent", json={"question": "내 연차?", "employee_id": "관리자"}).status_code == 422
+    assert client.post("/agent", json={"question": "내 연차?"}).status_code == 401
 
 
 def test_grade_tools():

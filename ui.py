@@ -1,10 +1,10 @@
 # ui.py
 import uuid
-
+import os
 import requests
 import streamlit as st
 
-API_URL = "http://127.0.0.1:8000"
+API_URL = os.getenv("API_URL", "http://127.0.0.1:8000")
 
 st.set_page_config(page_title="사내 규정 도우미", page_icon="💬")
 st.title("💬 사내 규정 도우미")
@@ -17,18 +17,55 @@ if "session_id" not in st.session_state:
 session_id = st.session_state.session_id
 st.query_params["session_id"] = session_id   # URL에 항상 반영
 
+# ⓪ 로그인 (STEP 07) — 토큰을 받기 전에는 아무것도 보여 주지 않는다
+def login_form() -> None:
+    with st.form("login"):
+        emp = st.text_input("직원 번호", placeholder="E001")
+        pw = st.text_input("비밀번호", type="password")
+        if st.form_submit_button("로그인"):
+            try:
+                r = requests.post(f"{API_URL}/auth/login", json={"employee_id": emp, "password": pw}, timeout=10)
+            except requests.ConnectionError:
+                st.error("서버에 연결할 수 없다. FastAPI 서버가 실행 중인지 확인한다.")
+                return
+            if r.status_code == 200:
+                st.session_state.auth = r.json()
+                st.rerun()
+            else:
+                st.error("직원 번호나 비밀번호가 틀렸다.")
+
+
+if "auth" not in st.session_state:
+    login_form()
+    st.stop()
+
+employee_id = st.session_state.auth["employee_id"]
+HEADERS = {"Authorization": f"Bearer {st.session_state.auth['access_token']}"}  # 모든 요청에 붙인다
+
+
+def check_login(r: requests.Response) -> None:
+    """토큰이 만료됐으면 로그인 화면으로 돌아간다."""
+    if r.status_code == 401:
+        st.session_state.pop("auth", None)
+        st.warning("로그인이 만료됐다. 다시 로그인해야 한다.")
+        st.rerun()
+
 # ② 사이드바: 세션 정보와 초기화
 with st.sidebar:
     mode = st.radio("모드", ["업무 도우미 (/agent)", "규정 검색 (/ask)", "자유 대화 (/chat)"])
-    employee_id = st.selectbox("직원", ["E001", "E002", "E003"])  # STEP 05: 로그인 대신 고른다
+    #employee_id = st.selectbox("직원", ["E001", "E002", "E003"])  # STEP 05: 로그인 대신 고른다
+    st.caption(f"👤 {st.session_state.auth['name']} ({employee_id})")
     follow_up = st.checkbox("앞 대화 이어서 묻기", value=True)  # STEP 04: 끄면 질문 하나씩 따로 검색한다
     st.caption(f"세션 ID: {session_id}")
     if st.button("대화 초기화"):
-        requests.delete(f"{API_URL}/chat/{session_id}", timeout=10)
+        requests.delete(f"{API_URL}/chat/{session_id}", timeout=10, headers=HEADERS)
         st.session_state.ask_log = []
         st.session_state.agent_log = []  # STEP 05
         st.session_state.pending = None  # STEP 06
         st.session_state.agent_round = st.session_state.get("agent_round", 0) + 1  # STEP 06: 새 대화방 번호 → 서버 기억도 새로
+        st.rerun()
+    if st.button("로그아웃"):
+        st.session_state.clear()
         st.rerun()
 
 def show_badge(data: dict) -> None:
@@ -81,7 +118,7 @@ def call_agent(path: str, payload: dict) -> dict | None:
     """/agent 또는 /agent/resume을 부른다. 실패하면 화면에 오류를 보이고 None"""
     try:
         with st.spinner("도구를 골라 처리하는 중..."):
-            r = requests.post(f"{API_URL}{path}", json=payload, timeout=180)
+            r = requests.post(f"{API_URL}{path}", json=payload, timeout=180, headers=HEADERS)
     except requests.ConnectionError:
         st.error("서버에 연결할 수 없다. FastAPI 서버가 실행 중인지 확인한다.")
         return None
@@ -172,7 +209,7 @@ if mode.startswith("규정 검색"):
             payload = {"question": question, "history": ask_history() if follow_up else []}
             try:
                 with st.spinner("규정을 찾아 답변을 만드는 중..."):
-                    r = requests.post(f"{API_URL}/ask", json=payload, timeout=120)
+                    r = requests.post(f"{API_URL}/ask", json=payload, timeout=120, headers=HEADERS)
             except requests.ConnectionError:
                 st.error("서버에 연결할 수 없다. FastAPI 서버가 실행 중인지 확인한다.")
                 st.stop()
@@ -190,7 +227,7 @@ if mode.startswith("규정 검색"):
 
 # ③ 대화 기록은 서버에서 받아온다
 try:
-    history = requests.get(f"{API_URL}/chat/{session_id}/history", timeout=10).json()
+    history = requests.get(f"{API_URL}/chat/{session_id}/history", timeout=10, headers=HEADERS).json()
 except requests.ConnectionError:
     st.error("서버에 연결할 수 없다. FastAPI 서버가 실행 중인지 확인한다.")
     st.stop()
@@ -210,6 +247,7 @@ if question := st.chat_input("질문을 입력하세요"):
                 f"{API_URL}/chat",
                 json={"session_id": session_id, "message": question},
                 timeout=120,
+                headers=HEADERS
             )
         if r.status_code == 200:
             data = r.json()

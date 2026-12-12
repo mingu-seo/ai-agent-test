@@ -3,28 +3,29 @@ import logging
 from typing import Literal
 
 import openai
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from langgraph.errors import GraphRecursionError
 from pydantic import BaseModel, Field
 
 from app.agent.service import resume_agent, run_agent
 from app.guards import looks_like_injection
+from app.auth import current_employee
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agent", tags=["agent"])
 
-EmployeeId = Field(default="E001", pattern=r"^E\d{3}$")  # 로그인이 없어 요청으로 받는다 (STEP 07에서 인증으로 바꾼다)
+#EmployeeId = Field(default="E001", pattern=r"^E\d{3}$")  # 로그인이 없어 요청으로 받는다 (STEP 07에서 인증으로 바꾼다)
 ThreadId = Field(default="default", pattern=r"^[\w-]{1,40}$")  # 대화방 번호. 화면의 세션 ID를 쓴다
 
 
 class AgentRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000, examples=["다음 주 금요일에 연차 하루 신청해 줘"])
-    employee_id: str = EmployeeId
+    #employee_id: str = EmployeeId
     thread_id: str = ThreadId
 
 
 class ResumeRequest(BaseModel):
-    employee_id: str = EmployeeId
+    #employee_id: str = EmployeeId
     thread_id: str = ThreadId
     type: Literal["approve", "edit", "reject"]  # 승인 · 수정 후 승인 · 거절
     args: dict = Field(default_factory=dict)  # edit일 때 바꿀 값. 예: {"days": 1}
@@ -75,18 +76,18 @@ async def guarded(coro):
 
 
 @router.post("", response_model=AgentResponse)
-async def agent(req: AgentRequest):
+async def agent(req: AgentRequest, employee_id: str = Depends(current_employee)):
     if looks_like_injection(req.question):
         logger.warning("프롬프트 인젝션 의심 입력")
-    out = await guarded(run_agent(req.question, req.employee_id, req.thread_id))
+    out = await guarded(run_agent(req.question, employee_id, req.thread_id))
     return to_response(out)
 
 
 @router.post("/resume", response_model=AgentResponse)
-async def resume(req: ResumeRequest):
+async def resume(req: ResumeRequest, employee_id: str = Depends(current_employee)):
     decision = {"type": req.type, "args": req.args, "reason": req.reason}
     try:
-        out = await guarded(resume_agent(decision, req.employee_id, req.thread_id))
+        out = await guarded(resume_agent(decision, employee_id, req.thread_id))
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     logger.info("직원 결정: %s", req.type)

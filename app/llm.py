@@ -3,25 +3,52 @@ import logging
 
 import openai
 from langchain_openai import ChatOpenAI
-from openai import AsyncOpenAI
-from app.cost import cost_usd
-from app.config import MAX_OUTPUT_TOKENS, MODEL_NAME, REASONING_EFFORT
+from app.config import COMPAT_API_KEY, COMPAT_BASE_URL, COMPAT_MODEL, COMPAT_RPM, MAX_OUTPUT_TOKENS, MODEL_NAME, LLM_PROVIDER, OLLAMA_BASE_URL, OLLAMA_MODEL, REASONING_EFFORT
 from pydantic import ValidationError
 from app.schemas import ChatAnswer
 
 logger = logging.getLogger(__name__)
 
+def make_chat_model(provider: str = LLM_PROVIDER):
+    """설정에 맞는 채팅 모델을 만든다. 나머지 코드는 어떤 모델인지 몰라도 된다."""
+    if provider == "ollama":  # 내 PC(또는 사내 서버)에서 도는 모델 — 질문이 밖으로 나가지 않는다
+        from langchain_ollama import ChatOllama  # 쓸 때만 불러온다
+
+        return ChatOllama(model=OLLAMA_MODEL, base_url=OLLAMA_BASE_URL, temperature=0, num_predict=MAX_OUTPUT_TOKENS)
+    if provider == "openai":
+        return ChatOpenAI(
+            model=MODEL_NAME,
+            use_responses_api=True,
+            reasoning={"effort": REASONING_EFFORT},
+            max_tokens=MAX_OUTPUT_TOKENS,
+            timeout=30,
+            max_retries=2,
+        )
+    if provider == "compat":  # OpenAI 형식(/v1/chat/completions)을 흉내 내는 다른 서버 — 수업용 Ollama 서버 등
+        print('ollama로 모델 실행')
+        from langchain_core.rate_limiters import InMemoryRateLimiter
+
+        if not (COMPAT_BASE_URL and COMPAT_MODEL and COMPAT_API_KEY):
+            raise ValueError("LLM_PROVIDER=compat이면 COMPAT_BASE_URL · COMPAT_MODEL · COMPAT_API_KEY를 .env에 적어야 한다")
+        return ChatOpenAI(
+            model=COMPAT_MODEL,
+            base_url=COMPAT_BASE_URL,
+            api_key=COMPAT_API_KEY,
+            use_responses_api=True,
+            temperature=0,
+            max_tokens=MAX_OUTPUT_TOKENS,
+            timeout=120,  # 로컬 모델은 느리다
+            max_retries=3,  # 429(요청 한도)면 잠시 뒤 다시
+            rate_limiter=InMemoryRateLimiter(requests_per_second=COMPAT_RPM / 60, max_bucket_size=1),  # 한 번에 하나씩, 1분 한도 안으로
+        )
+    raise ValueError(f"모르는 LLM_PROVIDER다: {provider} (openai | ollama | compat)")
+
+
 # client = AsyncOpenAI(timeout=30, max_retries=2)
-chat_model = ChatOpenAI(
-    model=MODEL_NAME,
-    use_responses_api=True,
-    reasoning={"effort": REASONING_EFFORT},
-    max_tokens=MAX_OUTPUT_TOKENS,
-    timeout=30,
-    max_retries=2,
-)
+chat_model = make_chat_model()
 
 answer_model = chat_model.with_structured_output(ChatAnswer, include_raw=True)
+logger.info("답변 모델: %s", OLLAMA_MODEL if LLM_PROVIDER == "ollama" else MODEL_NAME)
 
 class LLMError(Exception):
     """LLM 호출에 실패했을 때"""
@@ -42,6 +69,9 @@ async def generate_answer(messages: list[dict[str, str]]) -> tuple[ChatAnswer, d
     except ValidationError as e:
         logger.error("응답이 스키마와 맞지 않는다: %s", e.error_count())
         raise LLMError("답변 형식이 올바르지 않다") from e
+    except ConnectionError as e:  # STEP 07: Ollama 서버가 꺼져 있을 때
+        logger.error("로컬 모델 서버에 연결하지 못했다: %s", OLLAMA_BASE_URL)
+        raise LLMError("모델 서버에 연결하지 못했다") from e
 
     answer = result["parsed"]
     if answer is None:  # 형식에 맞는 답을 받지 못했다 (parsing_error에 이유가 있다)

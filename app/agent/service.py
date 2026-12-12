@@ -13,8 +13,14 @@ from app.graph.agent_graph import build_agent_graph
 from app.llm import chat_model
 from app.prompts import load_prompt
 from app.schemas import ChatAnswer
+import logging
+
+from app.guards import leaks_prompt
 
 AGENT_PROMPT = load_prompt("agent", company="에이랩 주식회사")
+BLOCKED = ChatAnswer(answer="죄송하지만 그 요청은 도와드릴 수 없습니다. 업무에 관해 질문해 주세요.", category="기타",
+                     found_in_rules=False, sources=[])  # STEP 07: 지시문이 새어 나가려 할 때 대신 보낼 답
+logger = logging.getLogger(__name__)  # 차단했을 때 로그를 남긴다
 _checkpointer = None  # 대화 기억 · 승인 대기 상태를 저장하는 곳 (처음 쓸 때 연다)
 
 
@@ -82,8 +88,14 @@ def _result(state: dict) -> dict:
     turn = _this_turn(state["messages"])
     if "__interrupt__" in state:
         return {"answer": None, "pending": state["__interrupt__"][0].value, "steps": extract_steps(turn)}
-    return {"answer": ChatAnswer(**state["answer"]), "pending": None, "steps": extract_steps(turn)}
+    return {"answer": guard_answer(ChatAnswer(**state["answer"])), "pending": None, "steps": extract_steps(turn)}
 
+def guard_answer(answer: ChatAnswer) -> ChatAnswer:
+    """STEP 07 4장: 답에 지시문 문장이 그대로 들어 있으면 막는다 (/chat의 유출 차단을 에이전트에도). 지시문 대신 코드가 지킨다."""
+    if leaks_prompt(answer.answer, AGENT_PROMPT):
+        logger.warning("에이전트 지시문 유출 차단")
+        return BLOCKED
+    return answer
 
 def _this_turn(messages: list) -> list:
     """마지막 질문부터의 메시지 (이번 질문에서 쓴 도구만 보여 주려고)"""
