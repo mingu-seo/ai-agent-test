@@ -202,6 +202,7 @@ def test_resume_endpoint_without_pending_is_409(monkeypatch):
     from fastapi.testclient import TestClient
 
     from app.routers import agent as agent_router
+    from app.auth import current_employee
 
     async def nothing_pending(decision, employee_id, thread_id):
         raise LookupError("승인을 기다리는 요청이 없다")
@@ -209,6 +210,7 @@ def test_resume_endpoint_without_pending_is_409(monkeypatch):
     monkeypatch.setattr(agent_router, "resume_agent", nothing_pending)
     app = FastAPI()
     app.include_router(agent_router.router)
+    app.dependency_overrides[current_employee] = lambda: "E001"
     client = TestClient(app)
     assert client.post("/agent/resume", json={"type": "approve"}).status_code == 409
     assert client.post("/agent/resume", json={"type": "모두 승인"}).status_code == 422

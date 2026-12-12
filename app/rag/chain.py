@@ -11,6 +11,7 @@ from app.rag.store import get_vectorstore
 from app.rag.hybrid import build_hybrid_retriever, get_keyword_search, rrf
 from app.rag.rewrite import condense_question, multi_queries, rewrite_query
 from app.rag.rerank import arerank
+from app.guards import count_sentences
 
 
 def format_docs(docs: list[Document]) -> str:
@@ -55,6 +56,18 @@ async def make_standalone(inputs: dict) -> str:
     """앞 대화(history)가 있으면 혼자 읽어도 뜻이 통하는 질문으로 바꾼다. 없으면 그대로."""
     return await condense_question(inputs.get("history") or [], inputs["question"])
 
+async def answer_checked(messages: list[dict]) -> tuple:
+    """STEP 07 3장: 3문장을 넘으면 이유를 알려 주고 한 번만 다시 요청한다. 지켜야 하는 규칙은 코드가 확인한다."""
+    ans, usage = await generate_answer(messages)
+    n = count_sentences(ans.answer)
+    if n <= 3:
+        return ans, usage
+    retry = [*messages,
+             {"role": "assistant", "content": ans.answer},
+             {"role": "user", "content": f"방금 답은 {n}문장이다. 표·목록 없이 3문장 이내의 평문으로 다시 답한다. 근거 조항 표시는 그대로 둔다."}]
+    ans2, usage2 = await generate_answer(retry)
+    return ans2, {k: usage[k] + usage2[k] for k in usage}
+
 def build_rag_chain(k: int = TOP_K):
     """{"question"} → 조항 검색 → 메시지 조립 → 구조화 답변.
 
@@ -66,7 +79,7 @@ def build_rag_chain(k: int = TOP_K):
         RunnablePassthrough.assign(standalone=RunnableLambda(make_standalone))
         | RunnablePassthrough.assign(docs=itemgetter("standalone") | retriever)
         | RunnablePassthrough.assign(messages=RunnableLambda(build_messages))
-        | RunnablePassthrough.assign(answer=itemgetter("messages") | RunnableLambda(generate_answer))
+        | RunnablePassthrough.assign(answer=itemgetter("messages") | RunnableLambda(answer_checked))
     )
 
 # 도전 — app/rag/chain.py에 함수를 추가하고, 체인 맨 앞에 붙인다
