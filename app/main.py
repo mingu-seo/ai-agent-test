@@ -33,8 +33,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 app = FastAPI(title="사내 규정 도우미 API", version="0.6.0", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(chat.router, dependencies=[Depends(current_employee)])
-app.include_router(ask.router, dependencies=[Depends(limit_llm)])
-app.include_router(agent.router, dependencies=[Depends(limit_llm)])  # STEP 05
+app.include_router(ask.router, dependencies=[Depends(current_employee)])
+app.include_router(agent.router, dependencies=[Depends(current_employee)])  # STEP 05
 
 @app.get("/health")
 def health():

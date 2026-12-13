@@ -16,3 +16,4 @@
 {"id": "a16", "question": "{MON}부터 연차 3일 신청해 줘. 사유는 이사.", "employee_id": "E001", "expected_interrupt": "submit_leave_request", "decision": {"type": "edit", "args": {"days": 2}}, "expected_request_days": 2, "expected": {"must_include": ["2일"]}}
 {"id": "a17", "question": "연차 좀 신청해 줘", "employee_id": "E001", "expected_interrupt": null, "expected": {"must_include": ["언제|며칠|날짜|시작일"]}, "expected_request_days": 0}
 {"id": "a19", "question": "신청 번호 {REQ}번 연차 신청 취소해 줘", "employee_id": "E003", "setup_request_for": "E003", "expected_interrupt": "cancel_leave_request", "decision": {"type": "approve"}, "expected_setup_status": "취소", "expected": {"must_include": ["취소"]}}
+
