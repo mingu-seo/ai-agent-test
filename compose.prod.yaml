@@ -1,0 +1,30 @@
+# compose.prod.yaml — 서버(EC2)에서 compose.yaml 위에 겹쳐 쓴다 (STEP 07 6장)
+#   docker compose -f compose.yaml -f compose.prod.yaml up -d
+# 바뀌는 것: 서버에서는 빌드하지 않고 받아 온 이미지를 쓴다 · 화면 포트를 닫고 Caddy(HTTPS)만 연다
+services:
+  api:
+    build: !reset null
+    image: "${IMAGE:?.env에 IMAGE를 적어야 한다}"  # 예: ghcr.io/팀계정/ai-agent:latest
+    extra_hosts: !reset []
+    ports: !reset []  # API 포트를 밖에 열지 않는다
+
+  ui:
+    image: "${IMAGE}"
+    ports: !reset []  # 화면도 Caddy를 거쳐서만
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:?.env에 SITE_ADDRESS를 적어야 한다}"  # 예: 3-35-1-2.sslip.io
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data  # 받은 HTTPS 인증서를 보관한다
+    depends_on:
+      - ui
+    restart: unless-stopped
+
+volumes:
+  caddy_data:

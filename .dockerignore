@@ -1,0 +1,27 @@
+# .dockerignore — 이미지에 넣지 않는 것 — 비밀값, 실행하면서 생기는 파일, 실습 파일
+.env
+.env.*
+!.env.example
+.venv
+.git
+.github
+__pycache__
+**/__pycache__
+data/*.db
+data/*.log
+data/*.json
+data/conversations
+data/vectordb*
+data/practice_*
+evals/results
+models
+tests
+streamlit_lab
+step0*
+# 데이터 준비 스크립트만 넣는다 (step07/init_data.py가 부른다)
+!step05/make_hr_db.py
+!step06/__init__.py
+!step06/add_requests_table.py
+!step07/__init__.py
+!step07/add_passwords.py
+!step07/init_data.py

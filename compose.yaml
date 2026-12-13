@@ -1,0 +1,37 @@
+# compose.yaml — 내 PC에서 api + ui를 한 번에 띄운다 (STEP 07 6장)
+#   docker compose up -d --build        처음 · 코드를 바꾼 뒤
+#   docker compose run --rm api python -m step07.init_data   처음 한 번 (데이터 준비)
+services:
+  api:
+    build: .
+    image: ${IMAGE:-ai-agent:local}
+    env_file: .env
+    environment:  # .env보다 우선한다 — 컨테이너 안의 경로 · 설정
+      HR_DB_PATH: /app/state/hr.db
+      VECTORDB_DIR: /app/state/vectordb
+      CHECKPOINT_DB: /app/state/checkpoints.db
+      LOG_FILE: ""
+      MCP_ENABLED: "false"
+      OLLAMA_BASE_URL: http://host.docker.internal:11434  # 노트북에 설치한 Ollama (LLM_PROVIDER=ollama일 때)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # Linux에서도 host.docker.internal이 내 PC를 가리키게
+    volumes:
+      - state:/app/state  # DB · 벡터 DB · 대화 기억 — 컨테이너를 지워도 남는다
+    ports:
+      - "127.0.0.1:8000:8000"  # API는 내 PC에서만 (밖에서는 화면만 보이게)
+    restart: unless-stopped
+
+  ui:
+    image: ${IMAGE:-ai-agent:local}
+    command: ["streamlit", "run", "ui.py", "--server.port", "8501", "--server.address", "0.0.0.0", "--server.headless", "true"]
+    environment:
+      API_URL: http://api:8000  # 같은 compose 안에서는 서비스 이름이 주소다
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy  # api의 HEALTHCHECK가 통과한 뒤에 켠다
+    restart: unless-stopped
+
+volumes:
+  state:

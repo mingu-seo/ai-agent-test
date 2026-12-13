@@ -1,0 +1,16 @@
+# .github/dependabot.yml — 패키지에 보안 업데이트가 나오면 PR을 자동으로 만들어 준다 (STEP 07 4장, 공급망)
+version: 2
+updates:
+  - package-ecosystem: "uv"  # pyproject.toml · uv.lock
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  - package-ecosystem: "github-actions"  # 워크플로에서 쓰는 actions/checkout@v6 같은 것
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker"  # Dockerfile의 FROM 이미지
+    directory: "/"
+    schedule:
+      interval: "weekly"

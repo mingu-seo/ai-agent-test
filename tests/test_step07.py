@@ -113,3 +113,133 @@ def test_guard_answer_blocks_prompt_leak():
     assert guard_answer(leaked) == BLOCKED
     ok = ChatAnswer(**ANSWER)
     assert guard_answer(ok) == ok
+
+from app.log_mask import mask
+
+
+def test_mask_hides_secrets_and_personal_data():
+    line = "키 sk-proj-abcdefghij123456 토큰 eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl 연락처 010-1234-5678 a.kim@alab.co.kr 900101-1234567"
+    masked = mask(line)
+    for secret in ["abcdefghij123456", "c2lnbmF0dXJl", "1234-5678", "a.kim@", "900101"]:
+        assert secret not in masked
+    assert mask("010-1234-5678로 연락") == "<전화번호>로 연락"  # 한글 조사가 붙어도 (\b로는 못 잡았다)
+    assert mask("연차 신청 번호 3") == "연차 신청 번호 3"  # 평범한 글은 그대로
+
+# tests/test_step07.py — 추가
+from datetime import date
+
+from app.limits import DailyCounter, RateLimiter
+
+
+def test_rate_limiter_window():
+    limiter = RateLimiter(limit=2, window=60)
+    assert limiter.allow("E001", now=0) and limiter.allow("E001", now=10)
+    assert not limiter.allow("E001", now=20)  # 1분 안에 세 번째
+    assert limiter.allow("E002", now=20)  # 다른 직원은 따로 센다
+    assert limiter.allow("E001", now=61)  # 첫 기록이 창 밖으로 나갔다
+
+
+def test_daily_counter_resets_next_day():
+    counter = DailyCounter(limit=1)
+    assert counter.allow(date(2027, 1, 4)) and not counter.allow(date(2027, 1, 4))
+    assert counter.allow(date(2027, 1, 5))
+
+# tests/test_step07.py — 추가
+def test_chat_history_is_per_employee(tmp_path, monkeypatch):
+    from app import storage
+    from app.routers import chat as chat_router
+
+    monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
+    (tmp_path / "E001-s1.json").write_text('[{"role": "user", "content": "E001의 비밀 질문"}]', encoding="utf-8")
+    app = FastAPI()
+    app.include_router(chat_router.router)
+    client = TestClient(app)
+    as_e1 = {"Authorization": f"Bearer {create_token('E001')}"}
+    as_e2 = {"Authorization": f"Bearer {create_token('E002')}"}
+    assert client.get("/chat/s1/history", headers=as_e1).json()[0]["content"] == "E001의 비밀 질문"
+    assert client.get("/chat/s1/history", headers=as_e2).json() == []  # 같은 세션 ID라도 다른 직원에게는 빈 대화
+
+# tests/test_step07.py — 추가
+from app.agent.tools import make_hr_tools
+
+
+def test_cancel_only_own_pending_request(tmp_path, monkeypatch):
+    db = make_db(tmp_path, monkeypatch)
+    start = next_monday()
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO leave_requests (employee_id, start_date, days, reason, status) VALUES ('E1', ?, 1, '병원', '신청')", (start,))
+        conn.execute("INSERT INTO leave_requests (employee_id, start_date, days, reason, status) VALUES ('E2', ?, 1, '이사', '신청')", (start,))
+    my_leave, _, cancel = make_hr_tools("E1")
+    assert "신청 번호 1" in my_leave.invoke({})  # 본인 신청 번호를 조회할 수 있다
+    assert "본인 신청이 없다" in cancel.invoke({"request_id": 2})  # 남의 신청은 '없다'와 같은 답
+    assert "취소 완료" in cancel.invoke({"request_id": 1})
+    assert "이미 '취소'" in cancel.invoke({"request_id": 1})
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT request_id, status FROM leave_requests ORDER BY request_id").fetchall() == [(1, "취소"), (2, "신청")]
+
+
+def test_cancel_is_risky_tool():
+    from app.graph.agent_graph import RISKY_TOOLS
+
+    assert {"submit_leave_request", "cancel_leave_request"} <= RISKY_TOOLS
+
+# tests/test_step07.py — 추가
+import asyncio
+import json
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+
+def fake_service(tmp_path, monkeypatch, script):
+    from app.agent import service
+
+    make_db(tmp_path, monkeypatch)
+
+    async def fake_tools(employee_id):
+        return make_hr_tools(employee_id)
+
+    monkeypatch.setattr(service, "chat_model", ScriptedModel(messages=iter(script)))
+    monkeypatch.setattr(service, "build_tools", fake_tools)
+    service.use_checkpointer(InMemorySaver())
+    return service
+
+
+async def collect(events):
+    return [e async for e in events]
+
+
+def test_stream_agent_events(tmp_path, monkeypatch):
+    service = fake_service(tmp_path, monkeypatch, [call("my_leave", {}, "c1"), call("ChatAnswer", ANSWER, "c2")])
+    events = asyncio.run(collect(service.stream_agent("내 연차?", "E1", "s1")))
+    assert [e["type"] for e in events] == ["tool_start", "tool_end", "status", "done"]
+    assert events[1]["tool"] == "my_leave" and "부여 15일" in events[1]["result"]
+    assert events[-1]["answer"].answer == ANSWER["answer"] and events[-1]["pending"] is None
+
+
+def test_stream_stops_for_approval_then_resumes(tmp_path, monkeypatch):
+    start = next_monday()
+    script = [call("submit_leave_request", {"start": start, "days": 1, "reason": "병원"}, "c1"), call("ChatAnswer", ANSWER, "c2")]
+    service = fake_service(tmp_path, monkeypatch, script)
+    events = asyncio.run(collect(service.stream_agent("신청해 줘", "E1", "s2")))
+    assert events[-1]["type"] == "done" and events[-1]["pending"]["tool"] == "submit_leave_request"
+    with pytest.raises(LookupError):  # 다른 직원은 이어 갈 수 없다
+        asyncio.run(collect(service.stream_resume({"type": "approve"}, "E2", "s2")))
+    events = asyncio.run(collect(service.stream_resume({"type": "approve"}, "E1", "s2")))
+    assert [e["type"] for e in events] == ["tool_end", "status", "done"]
+    assert events[0]["tool"] == "submit_leave_request" and "신청 완료" in events[0]["result"]
+
+
+def test_stream_endpoint_sends_sse(tmp_path, monkeypatch):
+    from app.routers import agent as agent_router
+
+    fake_service(tmp_path, monkeypatch, [call("my_leave", {}, "c1"), call("ChatAnswer", ANSWER, "c2")])
+    app = FastAPI()
+    app.include_router(agent_router.router)
+    app.dependency_overrides[current_employee] = lambda: "E1"
+    with TestClient(app).stream("POST", "/agent/stream", json={"question": "내 연차?", "thread_id": "s3"}) as r:
+        assert r.headers["content-type"].startswith("text/event-stream")
+        events = [json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: ")]
+    assert events[0] == {"type": "tool_start", "tool": "my_leave", "args": {}}
+    assert events[-1]["type"] == "done" and events[-1]["answer"] == ANSWER["answer"]
+    r = TestClient(app).post("/agent/resume/stream", json={"type": "approve", "thread_id": "s3"})
+    assert r.status_code == 409  # 기다리는 승인이 없으면 스트리밍을 시작하기 전에 409

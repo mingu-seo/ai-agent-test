@@ -1,0 +1,5 @@
+# Caddyfile — 주소 하나로 HTTPS 인증서를 자동으로 받아 ui로 넘긴다 (STEP 07 6장)
+{$SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy ui:8501
+}

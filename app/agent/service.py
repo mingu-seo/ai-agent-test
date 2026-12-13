@@ -113,3 +113,54 @@ def extract_steps(messages: list) -> list[dict]:
                 if call["name"] != "ChatAnswer" and call["id"] in results:  # 답을 만드는 호출은 뺀다
                     steps.append({"tool": call["name"], "args": call["args"], "result": results[call["id"]]})
     return steps
+
+# app/agent/service.py — 파일 끝에 추가
+from collections.abc import AsyncIterator
+# ── STEP 07 6장: 진행 상황을 하나씩 내보내기 (스트리밍) ─────────────────
+async def stream_agent(question: str, employee_id: str, thread_id: str) -> AsyncIterator[dict]:
+    """run_agent()와 같은 일을 하면서, 도구를 고르고 쓸 때마다 사건(event)을 하나씩 내보낸다."""
+    graph, config = await _graph_and_config(employee_id, thread_id)
+    updates = graph.astream({"messages": [HumanMessage(question)], "answer": None}, config, stream_mode="updates")
+    async for event in _progress(updates):
+        yield event
+    yield {"type": "done", **await _final(graph, config)}
+
+
+async def stream_resume(decision: dict, employee_id: str, thread_id: str) -> AsyncIterator[dict]:
+    """resume_agent()의 스트리밍 판. 멈춘 것이 없으면 LookupError (첫 사건을 내보내기 전에 확인한다)."""
+    graph, config = await _graph_and_config(employee_id, thread_id)
+    snapshot = await graph.aget_state(config)
+    if not snapshot.interrupts:
+        raise LookupError("승인을 기다리는 요청이 없다")
+    waiting = {c["id"]: c["name"] for c in snapshot.values["messages"][-1].tool_calls}  # 멈춘 자리의 도구 이름
+    async for event in _progress(graph.astream(Command(resume=decision), config, stream_mode="updates"), waiting):
+        yield event
+    yield {"type": "done", **await _final(graph, config)}
+
+
+async def _progress(updates, names: dict | None = None) -> AsyncIterator[dict]:
+    """그래프의 노드가 끝날 때마다 오는 변경분(update)을 화면이 쓰기 좋은 사건으로 바꾼다."""
+    names = dict(names or {})  # 도구 호출 id → 도구 이름 (결과 메시지에는 이름이 없을 수 있다)
+    async for chunk in updates:  # chunk = {노드 이름: 그 노드가 돌려준 값}
+        for node, update in chunk.items():
+            if node == "summarize":
+                yield {"type": "status", "text": "앞 대화를 요약하는 중"}
+            elif node == "model":
+                for call in update["messages"][-1].tool_calls:
+                    if call["name"] != "ChatAnswer":  # 답을 만드는 호출은 진행 상황이 아니다
+                        names[call["id"]] = call["name"]
+                        yield {"type": "tool_start", "tool": call["name"], "args": call["args"]}
+            elif node in ("tools", "approve"):
+                for m in update["messages"]:
+                    yield {"type": "tool_end", "tool": names.get(m.tool_call_id, m.name), "result": m.text[:300]}
+            elif node == "answer":
+                yield {"type": "status", "text": "답을 정리하는 중"}
+
+
+async def _final(graph, config) -> dict:
+    """끝난(또는 승인을 기다리며 멈춘) 상태를 run_agent()와 같은 모양으로 꺼낸다."""
+    snapshot = await graph.aget_state(config)
+    turn = _this_turn(snapshot.values["messages"])
+    if snapshot.interrupts:
+        return {"answer": None, "pending": snapshot.interrupts[0].value, "steps": extract_steps(turn)}
+    return {"answer": guard_answer(ChatAnswer(**snapshot.values["answer"])), "pending": None, "steps": extract_steps(turn)}
