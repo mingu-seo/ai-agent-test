@@ -10,7 +10,7 @@ RUN uv sync --locked --no-install-project --no-default-groups
 COPY . .
 
 # ── 2단계: 실행 이미지 (uv 없이 파이썬과 결과물만) ──────────────────
-FROM python:3.13-slim-bookworm
+FROM python:3.15-slim-bookworm
 RUN useradd --create-home app && mkdir -p /app/state && chown app:app /app/state
 WORKDIR /app
 COPY --from=builder --chown=app:app /app /app
