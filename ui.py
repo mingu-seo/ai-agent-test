@@ -3,6 +3,7 @@ import uuid
 import os
 import requests
 import streamlit as st
+import json
 
 API_URL = os.getenv("API_URL", "http://127.0.0.1:8000")
 
@@ -68,6 +69,14 @@ with st.sidebar:
         st.session_state.clear()
         st.rerun()
 
+import re
+
+def safe_md(text: str) -> str:
+    """STEP 07 (OWASP LLM10): LLM이 만든 글을 그대로 그리지 않는다.
+    이미지 ..는 열리는 순간 그 주소로 요청이 나가므로 지우고, 링크는 주소가 보이는 글로 바꾼다."""
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "[이미지 제거됨]", text)
+    return re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", text)
+
 def show_badge(data: dict) -> None:
     """분류와 근거 조항을 답변 아래에 작게 보여 준다."""
     if data["found_in_rules"]:
@@ -115,17 +124,35 @@ def agent_thread() -> str:
 
 
 def call_agent(path: str, payload: dict) -> dict | None:
-    """/agent 또는 /agent/resume을 부른다. 실패하면 화면에 오류를 보이고 None"""
+    """/agent/stream 또는 /agent/resume/stream을 부르고, 진행 상황을 상자에 바로바로 보여 준다 (STEP 07)."""
     try:
-        with st.spinner("도구를 골라 처리하는 중..."):
-            r = requests.post(f"{API_URL}{path}", json=payload, timeout=180, headers=HEADERS)
+        with st.status("도구를 골라 처리하는 중...", expanded=True) as box:
+            with requests.post(f"{API_URL}{path}", json=payload, headers=HEADERS, stream=True, timeout=180) as r:
+                check_login(r)
+                if r.status_code != 200:
+                    box.update(label="실패", state="error")
+                    st.error(f"오류({r.status_code}): {r.json().get('detail')}")
+                    return None
+                for line in r.iter_lines(decode_unicode=True):
+                    if not line or not line.startswith("data: "):
+                        continue  # 사건 사이의 빈 줄
+                    event = json.loads(line[6:])
+                    if event["type"] == "tool_start":
+                        st.write(f"🔧 {event['tool']} 실행 중 `{event['args']}`")
+                    elif event["type"] == "tool_end":
+                        st.write(f"✅ {event['tool']} 완료")
+                    elif event["type"] == "status":
+                        st.write(f"⏳ {event['text']}")
+                    elif event["type"] == "error":
+                        box.update(label="실패", state="error")
+                        st.error(event["detail"])
+                        return None
+                    elif event["type"] == "done":
+                        box.update(label="승인 대기" if event["pending"] else "완료", state="complete", expanded=False)
+                        return event
     except requests.ConnectionError:
         st.error("서버에 연결할 수 없다. FastAPI 서버가 실행 중인지 확인한다.")
-        return None
-    if r.status_code != 200:
-        st.error(f"오류({r.status_code}): {r.json().get('detail')}")
-        return None
-    return r.json()
+    return None
 
 
 def record(question: str, data: dict) -> None:
@@ -140,14 +167,19 @@ def approval_card(pending: dict) -> dict | None:
     """승인을 기다리는 작업을 보여 주고, 누른 버튼에 맞는 결정을 돌려준다."""
     args = pending["args"]
     st.warning(f"⏸ 승인이 필요합니다: **{pending['tool']}**")
-    st.markdown(f"- 시작일: {args.get('start')}\n- 일수: {args.get('days')}일\n- 사유: {args.get('reason')}")
-    days = st.number_input("일수 고치기", min_value=0.5, max_value=30.0, step=0.5, value=float(args.get("days", 1)))
+    if pending["tool"] == "submit_leave_request":
+        st.markdown(f"- 시작일: {args.get('start')}\n- 일수: {args.get('days')}일\n- 사유: {args.get('reason')}")
+        days = st.number_input("일수 고치기", min_value=0.5, max_value=30.0, step=0.5, value=float(args.get("days", 1)))
+        edit_args = {"days": days}
+    else:  # STEP 07: 승인할 도구가 늘었다 (cancel_leave_request) — 고칠 값이 없는 도구는 인자만 보여 준다
+        st.markdown("\n".join(f"- {k}: {v}" for k, v in args.items()))
+        edit_args = None
     reason = st.text_input("거절 사유")
     approve, edit, reject = st.columns(3)
     if approve.button("✅ 승인"):
         return {"type": "approve"}
-    if edit.button("✏️ 고쳐서 승인"):
-        return {"type": "edit", "args": {"days": days}}
+    if edit_args and edit.button("✏️ 고쳐서 승인"):
+        return {"type": "edit", "args": edit_args}
     if reject.button("❌ 거절"):
         return {"type": "reject", "reason": reason}
     return None
@@ -164,7 +196,7 @@ if mode.startswith("업무 도우미"):
         with st.chat_message("user"):
             st.markdown(item["question"])
         with st.chat_message("assistant"):
-            st.markdown(item["data"]["answer"])
+            st.markdown(safe_md(item["data"]["answer"]))
             show_badge(item["data"])
             show_steps(item["data"]["steps"])
 
@@ -174,7 +206,7 @@ if mode.startswith("업무 도우미"):
         with st.chat_message("assistant"):
             if decision := approval_card(pending["data"]["pending"]):
                 payload = {"employee_id": employee_id, "thread_id": agent_thread(), **decision}
-                if data := call_agent("/agent/resume", payload):
+                if data := call_agent("/agent/resume/stream", payload):
                     st.session_state.pending = None
                     record(pending["question"], data)
                     st.rerun()
@@ -185,7 +217,7 @@ if mode.startswith("업무 도우미"):
             st.markdown(question)
         with st.chat_message("assistant"):
             payload = {"question": question, "employee_id": employee_id, "thread_id": agent_thread()}  # history를 보내지 않는다
-            if data := call_agent("/agent", payload):
+            if data := call_agent("/agent/stream", payload):
                 record(question, data)
                 st.rerun()
     st.stop()
@@ -198,7 +230,7 @@ if mode.startswith("규정 검색"):
         with st.chat_message("user"):
             st.markdown(item["question"])
         with st.chat_message("assistant"):
-            st.markdown(item["data"]["answer"])
+            st.markdown(safe_md(item["data"]["answer"]))
             show_badge(item["data"])
             show_contexts(item["data"]["contexts"])
 
@@ -216,7 +248,7 @@ if mode.startswith("규정 검색"):
             if r.status_code == 200:
                 data = r.json()
                 show_search_query(question, data)
-                st.markdown(data["answer"])
+                st.markdown(safe_md(data["answer"]))
                 show_badge(data)
                 show_contexts(data["contexts"])
                 st.session_state.ask_log.append({"question": question, "data": data})
@@ -234,7 +266,7 @@ except requests.ConnectionError:
 
 for m in history:
     with st.chat_message(m["role"]):
-        st.markdown(m["content"])
+        st.markdown(safe_md(m["content"]))
 
 # ④ 새 질문은 서버에 보낸다
 if question := st.chat_input("질문을 입력하세요"):
@@ -251,7 +283,7 @@ if question := st.chat_input("질문을 입력하세요"):
             )
         if r.status_code == 200:
             data = r.json()
-            st.markdown(data["reply"])
+            st.markdown(safe_md(data["reply"]))
             show_badge(data)
         else:
             st.error(f"오류({r.status_code}): {r.json().get('detail')}")

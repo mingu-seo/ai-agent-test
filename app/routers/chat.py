@@ -1,7 +1,7 @@
 # app/routers/chat.py
 import logging
 
-from fastapi import APIRouter, HTTPException, Path, status
+from fastapi import Depends, APIRouter, HTTPException, Path, status
 
 from app.config import HISTORY_TOKEN_BUDGET, SYSTEM_PROMPT
 from app.history import count_messages, trim_by_tokens
@@ -10,6 +10,9 @@ from app.llm import LLMError, generate_answer
 from app.models import SESSION_ID_PATTERN, ChatRequest, ChatResponse, Message
 from app.guards import check_answer, leaks_prompt, looks_like_injection
 from app.schemas import ChatAnswer
+
+from app.limits import limit_llm
+from app.auth import current_employee
 
 BLOCKED_ANSWER = ChatAnswer(
     answer="죄송하지만 그 요청은 도와드릴 수 없습니다. 사내 규정에 대해 질문해 주세요.",
@@ -21,6 +24,9 @@ BLOCKED_ANSWER = ChatAnswer(
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
+def owned(employee_id: str, session_id: str) -> str:
+    """STEP 07 4장: 화면이 보낸 세션 ID 앞에 직원 번호를 붙인다 → 남의 세션 ID를 알아도 그 대화를 읽을 수 없다"""
+    return f"{employee_id}-{session_id}"
 
 def open_conversation(session_id: str) -> Conversation:
     conv = Conversation.load(session_id)
@@ -29,13 +35,13 @@ def open_conversation(session_id: str) -> Conversation:
     return conv
 
 
-@router.post("", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+@router.post("", response_model=ChatResponse, dependencies=[Depends(limit_llm)])
+async def chat(req: ChatRequest, employee_id: str = Depends(current_employee)):
     logger.info("[%s] 질문 수신 (%d자)", req.session_id, len(req.message))
     # ② chat() 함수 안 — 질문을 받은 직후 ("질문 수신" 로그 바로 다음 줄)
     if looks_like_injection(req.message):
         logger.warning("[%s] 프롬프트 인젝션 의심 입력", req.session_id)
-    conv = open_conversation(req.session_id)
+    conv = open_conversation(owned(employee_id, req.session_id))
 
     try:
         conv.add("user", req.message)
@@ -75,13 +81,13 @@ async def chat(req: ChatRequest):
 
 
 @router.get("/{session_id}/history", response_model=list[Message])
-def history(session_id: str = Path(pattern=SESSION_ID_PATTERN)):
-    conv = Conversation.load(session_id)
+def history(session_id: str = Path(pattern=SESSION_ID_PATTERN), employee_id: str = Depends(current_employee)):
+    conv = Conversation.load(owned(employee_id, session_id))
     return [m for m in conv.messages if m["role"] != "system"]
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
-def reset(session_id: str = Path(pattern=SESSION_ID_PATTERN)):
-    conv = Conversation(session_id)
+def reset(session_id: str = Path(pattern=SESSION_ID_PATTERN), employee_id: str = Depends(current_employee)):
+    conv = Conversation(owned(employee_id, session_id))
     conv.save()
     logger.info("[%s] 대화 초기화", session_id)

@@ -112,12 +112,18 @@ def make_hr_tools(employee_id: str) -> list[BaseTool]:
                 "SELECT use_date, kind, days FROM leave_usage WHERE employee_id = ? AND use_date LIKE ? ORDER BY use_date",
                 (employee_id, f"{year}-%"),
             ).fetchall()
+            has_requests = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'leave_requests'").fetchone()
+            requests = conn.execute(  # STEP 07 5장: 취소하려면 신청 번호가 필요하다
+                "SELECT request_id, start_date, days FROM leave_requests WHERE employee_id = ? AND status = '신청' ORDER BY start_date",
+                (employee_id,),
+            ).fetchall() if has_requests else []
         granted_days = granted[0] if granted else 0
         used = sum(r[2] for r in rows)
         recent = ", ".join(f"{r[0]} {r[1]} {r[2]:g}일" for r in rows[-3:]) or "없음"
         return (
             f"{person[0]}({person[1]}, 입사 {person[2]}) — {year}년 연차 부여 {granted_days:g}일, "
             f"사용 {used:g}일, 남은 일수 {granted_days - used:g}일. 최근 사용: {recent}"
+            + (". 신청 중: " + ", ".join(f"신청 번호 {r[0]} {r[1]}부터 {r[2]:g}일" for r in requests) if requests else "")
         )
 
     # ── STEP 06 4장: 쓰기 도구 (사람 승인 뒤에만 실행된다) ───────────
@@ -161,14 +167,21 @@ def make_hr_tools(employee_id: str) -> list[BaseTool]:
 
     @tool
     def cancel_leave_request(request_id: int) -> str:
-        """질문한 직원 본인이 낸 연차 신청 하나를 취소한다. 신청 번호(request_id)는 신청 완료 안내에 나온 번호다.
+        """질문한 직원 본인이 낸 연차 신청을 취소한다(인사 DB의 신청 상태를 '취소'로 바꾼다).
+        직원이 신청 번호를 말하며 취소를 분명히 부탁했을 때만 쓴다. 번호를 모르면 부르지 말고 먼저 묻는다.
         실행 전에 시스템이 직원에게 승인을 받는다."""
         with closing(sqlite3.connect(HR_DB_PATH)) as conn, conn:
-            cur = conn.execute(
-                "UPDATE leave_requests SET status = '취소' WHERE request_id = ? AND employee_id = ? AND status = '신청'",
-                (request_id, employee_id),  # 본인 것 · 아직 '신청' 상태인 것만
-            )
-        return f"신청 번호 {request_id}를 취소했다" if cur.rowcount else f"취소할 수 있는 신청 {request_id}이 없다"
+            row = conn.execute(
+                "SELECT employee_id, start_date, days, status FROM leave_requests WHERE request_id = ?", (request_id,)
+            ).fetchone()
+            if row is None or row[0] != employee_id:  # 남의 신청은 '없다'와 똑같이 답한다 (있는지조차 알려 주지 않는다)
+                return f"취소하지 못했다: 신청 번호 {request_id}인 본인 신청이 없다"
+            if row[3] != "신청":
+                return f"취소하지 못했다: 이미 '{row[3]}' 상태다"
+            if date.fromisoformat(row[1]) <= date.today():
+                return "취소하지 못했다: 이미 시작된 연차는 부서장에게 직접 요청해야 한다"
+            conn.execute("UPDATE leave_requests SET status = '취소' WHERE request_id = ?", (request_id,))
+        return f"연차 신청 취소 완료 — 신청 번호 {request_id} ({row[1]}부터 {row[2]:g}일)"
 
     return [my_leave, submit_leave_request, cancel_leave_request]
 
