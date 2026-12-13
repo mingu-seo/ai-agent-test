@@ -150,4 +150,4 @@ def test_grade_tools():
     assert grade_tools(case, ["search_rules"]) == ["'today|get_current_time' 안 씀", "'search_rules'를 1번 씀 (최소 2번)"]
     assert grade_tools({"expected_tools": []}, ["search_rules"])  # 도구를 쓰면 안 되는 문항
     assert grade_tools({}, ["아무거나"]) == []  # expected_tools가 없으면 채점하지 않는다
-    assert len(load_cases()) == 17
+    assert len(load_cases()) == 18
